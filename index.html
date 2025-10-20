@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <title>Painel BI – Marketing (Clientes & Empreendimentos)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root{
+      --bg:#0b0f10;            /* fundo geral bem escuro */
+      --panel:#0f1317;         /* cartões */
+      --panel-alt:#131920;     /* variação */
+      --stroke:#1e2a33;        /* bordas sutis */
+      --text:#e6edf3;          /* texto principal */
+      --muted:#9fb3c3;         /* texto apagado */
+      --teal:#11b2a6;          /* primário (teal) */
+      --teal-2:#1fd0c1;        /* gradiente */
+      --lime:#8bd450;          /* segundo destaque */
+    }
+    *{box-sizing:border-box}
+    body{font-family:Inter,Arial,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:0}
+    .header{display:flex;justify-content:space-between;align-items:center;padding:18px 34px;background:var(--panel);border-bottom:1px solid var(--stroke)}
+    .header img{height:46px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35))}
+    .filters{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .filters select{appearance:none;background:var(--panel-alt);border:1px solid var(--stroke);border-radius:10px;padding:10px 14px;color:var(--text);font-size:14px;outline:none}
+    .filters select:hover{border-color:#2a3945}
+
+    .container{max-width:1300px;margin:26px auto;padding:0 26px;display:grid;grid-template-columns:repeat(12,1fr);gap:18px}
+
+    .card{background:var(--panel);border-radius:12px;padding:18px 18px 14px;box-shadow:0 8px 24px rgba(0,0,0,0.35);border:1px solid var(--stroke)}
+    .card h3{margin:0 0 8px;color:#b9e6df;font-size:15px;letter-spacing:.4px;font-weight:600}
+
+    .kpi{background:linear-gradient(180deg, rgba(17,178,166,.18), rgba(17,178,166,.10));border:1px solid var(--stroke);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:6px;box-shadow:0 10px 22px rgba(0,0,0,.35);} 
+    .kpi .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+    .kpi .value{font-size:22px;font-weight:800;color:#d6fff9}
+
+    .chart-large{grid-column:1/9;height:380px}
+    .chart-pair{grid-column:1/7;height:340px}
+    .chart-pair2{grid-column:7/13;height:340px}
+    canvas{width:100%!important;height:100%!important;background:#0c1116;border:1px solid var(--stroke);border-radius:10px;padding:10px}
+
+    table{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+    th,td{padding:10px;border-bottom:1px solid var(--stroke);text-align:left;color:#cfe0ea}
+    th{background:#0f151b;color:#d2f5ef;border-bottom:1px solid var(--stroke)}
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="https://www.dmxweb.com.br/wp-content/uploads/logo-dmxweb.png" alt="DMXWEB Logo">
+    <div class="filters">
+      <select id="filterAno"><option value="">Todos os anos</option></select>
+      <select id="filterMes"><option value="">Todos os meses</option></select>
+      <select id="filterCliente"><option value="">Todos os clientes</option></select>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="kpi" style="grid-column:1/5">
+      <span class="label">Receita Total</span>
+      <span class="value" id="totalVendas">--</span>
+    </div>
+    <div class="kpi" style="grid-column:5/9">
+      <span class="label">Empreendimentos</span>
+      <span class="value" id="totalEmp">--</span>
+    </div>
+    <div class="kpi" style="grid-column:9/13">
+      <span class="label">Clientes</span>
+      <span class="value" id="totalClientes">--</span>
+    </div>
+
+    <div class="card chart-large"><h3>Faturamento por Cliente</h3><canvas id="barClientes"></canvas></div>
+
+    <div class="card chart-pair"><h3>Distribuição de Vendas por Cliente</h3><canvas id="pieClientes2"></canvas></div>
+    <div class="card chart-pair2"><h3>Distribuição de Vendas por Empreendimento</h3><canvas id="pieEmp"></canvas></div>
+
+    <div class="card" style="grid-column:1/13"><h3>Dados Detalhados</h3><table id="dataTable"></table></div>
+  </div>
+
+  <script>
+    const SHEET_URL = "https://docs.google.com/spreadsheets/d/1s2JD7v0RgYvMH35eaqnfOUKeGXy5xGc6PeAppSdNJvc/gviz/tq?tqx=out:json";
+    const fmtBRL = n => (Number(n)||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+
+    let RAW = { cols: [], rows: [] };
+    let charts = {};
+
+    fetch(SHEET_URL)
+      .then(r=>r.text())
+      .then(text=>{
+        const json = JSON.parse(text.substr(47).slice(0,-2));
+        RAW.cols = json.table.cols.map(c=>c.label||c.id||"");
+        RAW.rows = json.table.rows.map(r=> r.c.map(c=> c ? c.v : ""));
+        buildTable(RAW.cols, RAW.rows);
+        hydrateFilters();
+        renderCharts();
+      });
+
+    function buildTable(cols, rows){
+      const table = document.getElementById("dataTable");
+      let html = "<thead><tr>" + cols.map(c => `<th>${c}</th>`).join('') + "</tr></thead><tbody>";
+      rows.forEach(r => { html += "<tr>" + r.map(v => `<td>${v}</td>`).join('') + "</tr>"; });
+      html += "</tbody>"; table.innerHTML = html;
+    }
+
+    function idxOf(nameRegex){ return RAW.cols.findIndex(c => nameRegex.test(c)); }
+    function toNumber(v){
+      if (v==null) return 0; let s=String(v).trim(); if(!s) return 0; s=s.replace(/R\$\s?/gi,"");
+      if (/\d+\.\d+,\d+$/.test(s)) s=s.replace(/\./g,"").replace(",","."); else if(/\d+,\d{3}\.\d+/.test(s)) s=s.replace(/,/g,""); else { const p=s.split(","); if(p.length===2&&!p[1].includes(".")) s=p[0].replace(/\./g,"")+"."+p[1]; else s=s.replace(/,/g,""); }
+      const n=Number(s); return isNaN(n)?0:n;
+    }
+    function toDate(v){
+      if(!v) return null;
+      if (typeof v === 'object' && v.f && v.v) v = v.f;
+      if (typeof v === 'number') return new Date(v);
+      const s = String(v).trim();
+      const m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})$/);
+      if (m) return new Date(Number(m[1]), Number(m[2])-1, Number(m[3]));
+      const b = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (b) return new Date(Number(b[3]), Number(b[2])-1, Number(b[1]));
+      const d = new Date(s); return isNaN(d.getTime())? null : d;
+    }
+
+    function hydrateFilters(){
+      const idxCompet = idxOf(/compet(ê|e)ncia|data|date/i);
+      const idxCliente = idxOf(/cliente/i);
+      const anos = new Set();
+      const meses = new Set();
+      const clientes = new Set();
+      RAW.rows.forEach(r=>{
+        const d = toDate(r[idxCompet]);
+        if (d){ anos.add(d.getFullYear()); meses.add(d.getMonth()+1); }
+        if (idxCliente>=0){ const c=r[idxCliente]||''; if(c) clientes.add(c); }
+      });
+      const selAno = document.getElementById('filterAno');
+      [...Array.from(anos).sort()].forEach(y=>{ const o=document.createElement('option'); o.value=String(y); o.textContent=y; selAno.appendChild(o); });
+      const selMes = document.getElementById('filterMes');
+      const nomesMes = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+      [...Array.from(meses).sort((a,b)=>a-b)].forEach(m=>{ const o=document.createElement('option'); o.value=String(m); o.textContent=`${String(m).padStart(2,'0')} - ${nomesMes[m-1]}`; selMes.appendChild(o); });
+      const selCli = document.getElementById('filterCliente');
+      Array.from(clientes).sort().forEach(c=>{ const o=document.createElement('option'); o.value=c; o.textContent=c; selCli.appendChild(o); });
+
+      selAno.addEventListener('change', renderCharts);
+      selMes.addEventListener('change', renderCharts);
+      selCli.addEventListener('change', renderCharts);
+    }
+
+    function getFilteredRows(){
+      const ano = document.getElementById('filterAno').value;
+      const mes = document.getElementById('filterMes').value;
+      const cli = document.getElementById('filterCliente').value;
+      const idxCompet = idxOf(/compet(ê|e)ncia|data|date/i);
+      const idxCliente = idxOf(/cliente/i);
+      return RAW.rows.filter(r=>{
+        const okCli = !cli || (r[idxCliente]||'')===cli;
+        if (!ano && !mes) return okCli;
+        const d = toDate(r[idxCompet]);
+        if (!d) return false;
+        const okAno = !ano || d.getFullYear() === Number(ano);
+        const okMes = !mes || (d.getMonth()+1) === Number(mes);
+        return okCli && okAno && okMes;
+      });
+    }
+
+    function renderCharts(){
+      const cols = RAW.cols; const rows = getFilteredRows();
+      const idxCliente = idxOf(/cliente/i);
+      const idxEmp = idxOf(/empreendimento/i);
+      const idxVendas = idxOf(/(venda|faturamento)/i);
+
+      const vendasPorCliente = {}; const vendasPorEmp = {};
+      rows.forEach(r => {
+        const cliente = r[idxCliente]||'N/I';
+        const emp = r[idxEmp]||'N/I';
+        const v = toNumber(r[idxVendas]);
+        vendasPorCliente[cliente]=(vendasPorCliente[cliente]||0)+v;
+        vendasPorEmp[emp]=(vendasPorEmp[emp]||0)+v;
+      });
+
+      document.getElementById('totalVendas').textContent = fmtBRL(Object.values(vendasPorCliente).reduce((a,b)=>a+b,0));
+      document.getElementById('totalEmp').textContent = Object.keys(vendasPorEmp).length;
+      document.getElementById('totalClientes').textContent = Object.keys(vendasPorCliente).length;
+
+      const ensure = (id,type,data,options)=>{
+        const ctx = document.getElementById(id);
+        if (charts[id]){ charts[id].data = data; charts[id].options = options||charts[id].options; charts[id].update(); return; }
+        charts[id] = new Chart(ctx,{type,data,options});
+      };
+
+      ensure('barClientes','line',{
+        labels:Object.keys(vendasPorCliente),
+        datasets:[{
+          label:'Faturamento',
+          data:Object.values(vendasPorCliente),
+          borderColor:getComputedStyle(document.documentElement).getPropertyValue('--teal').trim()||'#11b2a6',
+          backgroundColor:'rgba(17,178,166,0.25)',
+          tension:0.45,
+          fill:true,
+          pointRadius:3,
+          pointHoverRadius:5
+        }]
+      },{
+        plugins:{legend:{display:false},tooltip:{callbacks:{label:(ctx)=>' '+fmtBRL(ctx.parsed.y||0)}}},
+        scales:{y:{ticks:{color:'#c2d6df',callback:(v)=>fmtBRL(v)},grid:{color:'#172027'}},x:{ticks:{color:'#9fb3c3'},grid:{display:false}}}
+      });
+
+      ensure('pieClientes2','pie',{
+        labels:Object.keys(vendasPorCliente),
+        datasets:[{data:Object.values(vendasPorCliente),backgroundColor:['#1fd0c1','#11b2a6','#8bd450','#ffb020','#f25f92','#8e24aa']}]
+      },{plugins:{legend:{labels:{color:'#e6edf3'}},title:{display:true,text:'Vendas por Cliente',color:'#d7f8f3'}}});
+
+      ensure('pieEmp','doughnut',{
+        labels:Object.keys(vendasPorEmp),
+        datasets:[{data:Object.values(vendasPorEmp),backgroundColor:['#8bd450','#11b2a6','#1fd0c1','#ffb020','#f25f92','#8e24aa']}]
+      },{plugins:{legend:{labels:{color:'#e6edf3'}},title:{display:true,text:'Vendas por Empreendimento',color:'#d7f8f3'}}});
+    }
+  </script>
+</body>
+</html>
